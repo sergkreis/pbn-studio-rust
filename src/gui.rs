@@ -14,6 +14,14 @@ const APPLY: i32 = 104;
 const ANSWER: i32 = 105;
 const SCHEME: i32 = 106;
 const SAVE: i32 = 107;
+const MERGE: i32 = 108;
+const CALLOUT: i32 = 109;
+const AREAS:[f32;7]=[0.,0.10,0.25,0.5,1.,2.,4.];
+#[link(name="comctl32")] extern "system" {fn InitCommonControls();}
+#[link(name="user32")] extern "system" {fn ShowWindow(hwnd:H,how:i32)->i32;}
+#[derive(Copy,Clone,PartialEq,Default)] struct Options {level:usize, leaders:bool}
+unsafe fn options(h:H)->Options {Options{level:(SendMessageW(GetDlgItem(h,MERGE),0x400,0,0) as usize).min(AREAS.len()-1),leaders:SendMessageW(GetDlgItem(h,CALLOUT),0xf0,0,0)==1}}
+
 const BG: u32 = 0x211810;
 const SIDE: u32 = 0x30251b;
 const FG: u32 = 0xf5eee5;
@@ -21,6 +29,8 @@ const MUTED: u32 = 0xc9bca9;
 const ACCENT: u32 = 0xc9dc6b;
 fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() }
 struct View {
+    options: Options,
+    leads:Arc<Vec<crate::leaders::Leader>>,
     art: Arc<Art>,
     answer: Vec<u32>,
     scheme: Vec<u32>,
@@ -45,8 +55,9 @@ struct State {
 thread_local! {
     static STATE:RefCell<Option<State>>=const{RefCell::new(None)};
 }
-fn view(path: PathBuf, colors: usize, height: f32) -> Result<View, String> {
-    let art = Arc::new(crate::convert_path(&path, colors, height)?);
+fn view(path: PathBuf, colors: usize, height: f32, opts:Options) -> Result<View, String> {
+    let mut art=crate::convert_path(&path,colors,height)?;crate::engine::merge_tiny(&mut art,height,AREAS[opts.level]);
+    let leads=Arc::new(if opts.leaders {crate::leaders::layout(&art,height)} else {Vec::new()});let art=Arc::new(art);
     let (w, h) = (art.w, art.h);
     let scale = (1600. / w.max(h) as f64).min(1.);
     let pw = (w as f64 * scale).round().max(1.) as usize;
@@ -61,29 +72,15 @@ fn view(path: PathBuf, colors: usize, height: f32) -> Result<View, String> {
         }
     }
     // The exported scheme shades unresolved components and keys them on detail pages.
-    let mut unresolved = vec![false; w*h];
-    let mut stack = Vec::new();
-    for l in art.labels.iter().filter(|l| !l.placed) {
-        let origin=l.y as usize*w+l.x as usize;
-        if unresolved[origin] {continue}
-        unresolved[origin]=true;
-        stack.push(origin);
-        while let Some(i)=stack.pop() {
-            let x=i%w;
-            let mut add=|j:usize| if !unresolved[j] && art.map[j]==l.color {
-                unresolved[j]=true;stack.push(j);
-            };
-            if x>0 {add(i-1)} if x+1<w {add(i+1)}
-            if i>=w {add(i-w)} if i<w*h-w {add(i+w)}
-        }
-    }
+    let (unresolved,_)=crate::export::inspect_layout(&art,&leads)?;
     for y in 0..ph { for x in 0..pw {
         if unresolved[(y*h/ph)*w+x*w/pw] {scheme[y*pw+x]=0xd8d8d8;}
     }}
     // Coverage preview of the same cubic boundary primitives used by the exporters.
     let mut coverage=vec![0u8;pw*ph];let mut arcs=Vec::new();let sx=pw as f64/w as f64;let sy=ph as f64/h as f64;
-    let mut seg=|(ax,ay):(f64,f64),(bx,by):(f64,f64)|{let(ax,ay,bx,by)=(ax*sx,ay*sy,bx*sx,by*sy);let dx=bx-ax;let dy=by-ay;let dd=dx*dx+dy*dy;for j in ((ay.min(by)-1.).max(0.) as usize)..=((ay.max(by)+1.)as usize).min(ph-1){for i in ((ax.min(bx)-1.).max(0.) as usize)..=((ax.max(bx)+1.)as usize).min(pw-1){let(ex,ey)=(i as f64+0.5-ax,j as f64+0.5-ay);let t=((ex*dx+ey*dy)/dd.max(1e-12)).clamp(0.,1.);let ink=(1.-(ex-t*dx).hypot(ey-t*dy)).clamp(0.,1.);let k=j*pw+i;coverage[k]=coverage[k].max((255.*ink)as u8);}}};crate::smooth::visit(&art,(0,0,w,h),&mut seg,|c|arcs.push(c));for c in arcs{let mut prev=c.p[0];for j in 1..=4{let t=j as f64/4.;let u=1.-t;let mut pt=(0.,0.);for(i,z) in [u*u*u,3.*t*u*u,3.*t*t*u,t*t*t].into_iter().enumerate(){pt.0+=c.p[i].0*z;pt.1+=c.p[i].1*z}seg(prev,pt);prev=pt}}drop(seg);for (pixel,k) in scheme.iter_mut().zip(coverage){let k=k as u32;let v=(((*pixel&255)*(255-k)+96*k)/255)as u32;*pixel=v*0x010101;}
-    Ok(View {
+    let mut seg=|(ax,ay):(f64,f64),(bx,by):(f64,f64)|{let(ax,ay,bx,by)=(ax*sx,ay*sy,bx*sx,by*sy);let dx=bx-ax;let dy=by-ay;let dd=dx*dx+dy*dy;for j in ((ay.min(by)-1.).max(0.) as usize)..=((ay.max(by)+1.)as usize).min(ph-1){for i in ((ax.min(bx)-1.).max(0.) as usize)..=((ax.max(bx)+1.)as usize).min(pw-1){let(ex,ey)=(i as f64+0.5-ax,j as f64+0.5-ay);let t=((ex*dx+ey*dy)/dd.max(1e-12)).clamp(0.,1.);let ink=(1.-(ex-t*dx).hypot(ey-t*dy)).clamp(0.,1.);let k=j*pw+i;coverage[k]=coverage[k].max((255.*ink)as u8);}}};crate::smooth::visit(&art,(0,0,w,h),&mut seg,|c|arcs.push(c));for c in arcs{let mut prev=c.p[0];for j in 1..=4{let t=j as f64/4.;let u=1.-t;let mut pt=(0.,0.);for(i,z) in [u*u*u,3.*t*u*u,3.*t*t*u,t*t*t].into_iter().enumerate(){pt.0+=c.p[i].0*z;pt.1+=c.p[i].1*z}seg(prev,pt);prev=pt}}for l in leads.iter(){let anchor=&art.labels[l.index];let(ex,ey)=l.line_end(&art,height);seg((anchor.x as f64,anchor.y as f64),(ex as f64,ey as f64));}drop(seg);
+    for l in leads.iter(){let a=&art.labels[l.index];let(cx,cy)=(a.x as f64*sx,a.y as f64*sy);let r=(crate::leaders::DOT_RADIUS_PT as f64*25.4/72.*ph as f64/height as f64).max(0.65);for yy in ((cy-r-1.).max(0.) as usize)..=((cy+r+1.)as usize).min(ph-1){for xx in ((cx-r-1.).max(0.) as usize)..=((cx+r+1.)as usize).min(pw-1){let ink=((r+0.5-(xx as f64+0.5-cx).hypot(yy as f64+0.5-cy)).clamp(0.,1.)*255.)as u8;coverage[yy*pw+xx]=coverage[yy*pw+xx].max(ink)}}}for (pixel,k) in scheme.iter_mut().zip(coverage){let k=k as u32;let v=(((*pixel&255)*(255-k)+96*k)/255)as u32;*pixel=v*0x010101;}
+    Ok(View {options:opts,leads,
             art,
             answer,
             scheme,
@@ -176,14 +173,16 @@ unsafe fn controls(h: H) {
                     let s = s.as_ref().unwrap();
                     (s.rx.is_some(), s.view.is_some(),
                         s.view.as_ref().is_some_and(|v|
-                                settings(h).ok() == Some((v.colors, v.height))))
+                                options(h)==v.options && settings(h).ok() == Some((v.colors, v.height))))
                 });
     for (id, on) in
-        [(OPEN, !busy), (COLORS, !busy), (HEIGHT, !busy),
+        [(MERGE, !busy),(CALLOUT,!busy),(OPEN, !busy), (COLORS, !busy), (HEIGHT, !busy),
                 (APPLY, has && !busy), (ANSWER, has), (SCHEME, has),
                 (SAVE, has && matching && !busy)] {
         EnableWindow(GetDlgItem(h, id), on as i32);
     }
+    let show=STATE.with_borrow(|s|s.as_ref().is_some_and(|s|s.scheme));
+    for id in [MERGE,CALLOUT]{ShowWindow(GetDlgItem(h,id),if show{5}else{0});}
     invalidate(h);
 }
 unsafe fn start(h: H, exporting: bool,
@@ -205,9 +204,10 @@ unsafe fn start(h: H, exporting: bool,
     controls(h);
 }
 unsafe fn load(h: H, path: PathBuf) {
+    let opts=options(h);
     match settings(h) {
         Ok((c, mm)) =>
-            start(h, false, move || view(path, c, mm).map(Event::Loaded)),
+            start(h, false, move || view(path, c, mm,opts).map(Event::Loaded)),
         Err(e) => msg(h, &e),
     }
 }
@@ -233,7 +233,7 @@ unsafe fn tick(h: H) {
                     match e {
                         Ok(Event::Loaded(v)) => {
                             s.status =
-                                format!("{} × {} пикс.\n{} цветов · {:.0} мм\nЗон без номера: {}",v.art.w,v.art.h,v.art.palette.len(),v.height,v.art.labels.iter().filter(|l|!l.placed).count());
+                                format!("{} × {} пикс.\n{} цветов · {:.0} мм\nЗон: {} · выносок: {}\nБез номера: {}",v.art.w,v.art.h,v.art.palette.len(),v.height,v.art.labels.len(),v.leads.len(),v.art.labels.iter().filter(|l|!l.placed).count()-v.leads.len());
                             s.view = Some(v)
                         }
                         Ok(Event::Saved(p)) =>
@@ -289,10 +289,11 @@ unsafe fn draw(h: H) {
                 let status =
                     if s.rx.is_some() {
                         format!("{}… {} с",s.working,s.start.elapsed().as_secs())
-                    } else if s.view.as_ref().is_some_and(|v|settings(h).ok()!=Some((v.colors,v.height))) {
+                    } else if s.view.as_ref().is_some_and(|v|options(h)!=v.options || settings(h).ok()!=Some((v.colors,v.height))) {
                         "Настройки изменены. Нажмите «Пересчитать», чтобы обновить схему и включить экспорт.".into()
                     } else { s.status.clone() };
-                label(dc, rect(16, 514, 223, r.b - 8), &status, MUTED, s.font,
+                if s.scheme {let lev=options(h).level;let txt=if lev==0{"Мелкие зоны: не сливать".to_string()}else{format!("Сливать до {} мм²",AREAS[lev])};label(dc,rect(16,504,232,530),&txt,FG,s.font,0);}
+                label(dc, rect(16, if s.scheme{612}else{514}, 230, r.b - 8), &status, MUTED, s.font,
                     0x10 | 0x4000);
                 if ps.rect.r <= 238 { return }
                 if let Some(v) = &s.view {
@@ -347,17 +348,17 @@ unsafe fn draw(h: H) {
                         } else { v.answer.as_ptr() }, &info, 0, 0xcc0020);
                     if s.scheme {
                         let mut fonts = std::collections::BTreeMap::new();
-                        for l in v.art.labels.iter().filter(|l|l.placed) {
+                        for (lx,ly,pt,color) in v.art.labels.iter().filter(|l|l.placed).map(|l|(l.x,l.y,l.pt,l.color)).chain(v.leads.iter().map(|l|(l.x,l.y,l.pt,v.art.labels[l.index].color))) {
                             let px =
-                                (l.pt * 25.4 / 72. * dh as f32 / v.height).round() as i32;
+                                (pt * 25.4 / 72. * dh as f32 / v.height).round() as i32;
                             if px < 2 { continue }
                             let f = *fonts.entry(px).or_insert_with(|| font(px, 400));
                             let cx =
-                                x + ((l.x as f64) * dw as f64 / v.art.w as f64) as i32;
+                                x + ((lx as f64) * dw as f64 / v.art.w as f64) as i32;
                             let cy =
-                                y + ((l.y as f64) * dh as f64 / v.art.h as f64) as i32;
+                                y + ((ly as f64) * dh as f64 / v.art.h as f64) as i32;
                             label(dc, rect(cx - px * 2, cy - px, cx + px * 2, cy + px),
-                                &crate::export::code(l.color).to_string(), 0x303030, f,
+                                &crate::export::code(color).to_string(), 0x303030, f,
                                 0x25);
                         }
                         for f in fonts.values() { DeleteObject(*f); }
@@ -420,9 +421,13 @@ unsafe extern "system" fn proc(h: H, m: u32, w: usize, l: isize) -> isize {
             }
             child(h, COLORS, "EDIT", "24", 16, 169, 206, 32, 0x2080, f);
             child(h, HEIGHT, "EDIT", "270", 16, 246, 206, 32, 0x80, f);
+            InitCommonControls();child(h,MERGE,"msctls_trackbar32","",16,534,206,30,1,f);
+            SendMessageW(GetDlgItem(h,MERGE),0x406,1,((AREAS.len()-1)<<16) as isize);
+            child(h,CALLOUT,"BUTTON","Выноски для номеров",16,570,210,29,3,f);
             controls(h);
             0
         }
+        0x114 => { if l==GetDlgItem(h,MERGE){controls(h);} 0 }
         0x233 => { // WM_DROPFILES from Windows Explorer
             let file = dropped_path(w as H);
             if STATE.with_borrow(|s| s.as_ref().is_some_and(|s| s.rx.is_none())) {
@@ -439,6 +444,7 @@ unsafe extern "system" fn proc(h: H, m: u32, w: usize, l: isize) -> isize {
             if notice == 0x300 { controls(h); return 0 }
             if notice != 0 { return 0 }
             match id {
+                CALLOUT => controls(h),
                 OPEN => { if let Some(p) = pick(h, false) { load(h, p) } }
                 APPLY => {
                     let p =
@@ -449,18 +455,18 @@ unsafe extern "system" fn proc(h: H, m: u32, w: usize, l: isize) -> isize {
                 ANSWER | SCHEME => {
                     STATE.with_borrow_mut(|s|
                             s.as_mut().unwrap().scheme = id == SCHEME);
-                    invalidate(h)
+                    controls(h)
                 }
                 SAVE => {
                     if let Some(p) = pick(h, true) {
                         let data =
                             STATE.with_borrow(|s|
                                     s.as_ref()?.view.as_ref().map(|v|
-                                            (v.art.clone(), v.height)));
-                        if let Some((a, mm)) = data {
+                                            (v.art.clone(), v.height, v.leads.clone())));
+                        if let Some((a, mm, leads)) = data {
                             start(h, true,
                                 move ||
-                                    crate::save_new(&a, &p, mm).map(|_| Event::Saved(p)))
+                                    crate::save_new_using(&p,||crate::export::save_layout(&a,&p,mm,&leads)).map(|_| Event::Saved(p)))
                         }
                     }
                 }
@@ -471,7 +477,7 @@ unsafe extern "system" fn proc(h: H, m: u32, w: usize, l: isize) -> isize {
         0x113 => { tick(h); 0 }
         0x24 => {
             let mm = &mut *(l as *mut [[i32; 2]; 5]);
-            mm[3] = [660, 660];
+            mm[3] = [660, 750];
             0
         }
         15 => { draw(h); 0 }
@@ -549,6 +555,16 @@ mod drop_tests {
         let dir=std::env::temp_dir().join(format!("pbn-drop-{}",std::process::id()));std::fs::create_dir_all(&dir).unwrap();let file=dir.join("Маяк с пробелом.png");std::fs::write(&file,include_bytes!("../examples/harbor.png")).unwrap();
         let names:Vec<u16>=file.as_os_str().encode_wide().chain([0,0]).collect();let hd=GlobalAlloc(0x42,20+2*names.len());let mem=GlobalLock(hd);assert!(!mem.is_null());*(mem as *mut u32)=20;*(mem.add(16) as *mut u32)=1;ptr::copy_nonoverlapping(names.as_ptr(),mem.add(20) as *mut u16,names.len());GlobalUnlock(hd);
         SendMessageW(h,0x233,hd as usize,0);for _ in 0..200{tick(h);if STATE.with_borrow(|s|s.as_ref().unwrap().view.is_some()){break}std::thread::sleep(std::time::Duration::from_millis(20));}
-        assert!(STATE.with_borrow(|s|s.as_ref().unwrap().view.as_ref().is_some_and(|v|v.path==file)));DestroyWindow(h);std::fs::remove_dir_all(dir).unwrap();
+        assert!(STATE.with_borrow(|s|s.as_ref().unwrap().view.as_ref().is_some_and(|v|v.path==file)));
+        assert_ne!(GetDlgItem(h, MERGE),0);assert_ne!(GetDlgItem(h,CALLOUT),0);
+        assert_eq!(options(h).level,0);assert!(!options(h).leaders);
+        SendMessageW(h,0x111,SCHEME as usize,0);
+        SendMessageW(GetDlgItem(h,MERGE),0x405,1,3);SendMessageW(h,0x114,8,GetDlgItem(h,MERGE));
+        SendMessageW(GetDlgItem(h,CALLOUT),0xf5,0,0);
+        assert_eq!(options(h).level,3);assert!(options(h).leaders);
+        SendMessageW(h,0x111,APPLY as usize,0);
+        for _ in 0..250{tick(h);if STATE.with_borrow(|s|s.as_ref().unwrap().rx.is_none()){break}std::thread::sleep(std::time::Duration::from_millis(20));}
+        assert!(STATE.with_borrow(|s|s.as_ref().unwrap().view.as_ref().unwrap().options==options(h)));
+        DestroyWindow(h);std::fs::remove_dir_all(dir).unwrap();
     }}
 }
