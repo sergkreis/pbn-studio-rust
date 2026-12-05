@@ -366,15 +366,34 @@ unsafe fn draw(h: H) {
                     label(dc, rect(264, 110, r.r - 24, r.b - 20),
                         "Откройте изображение", FG, s.title, 0);
                     label(dc, rect(265, 155, r.r - 24, r.b - 20),
-                        "Выберите PNG, JPEG, BMP, GIF или TIFF.\nЗдесь появятся цветной ответ и схема с номерами.",
+                        "Перетащите картинку сюда или нажмите «Открыть изображение».\nЗдесь появятся цветной ответ и схема с номерами.",
                         MUTED, s.font, 0x10);
                 }
             });
     EndPaint(h, &ps);
 }
+#[link(name = "shell32")]
+extern "system" {
+    fn DragAcceptFiles(hwnd: H, accept: i32);
+    fn DragQueryFileW(drop: H, index: u32, buf: *mut u16, count: u32) -> u32;
+    fn DragFinish(drop: H);
+}
+unsafe fn dropped_path(drop: H) -> Option<PathBuf> {
+    let result = if DragQueryFileW(drop, u32::MAX, ptr::null_mut(), 0) == 1 {
+        let n = DragQueryFileW(drop, 0, ptr::null_mut(), 0);
+        if n == 0 || n > 32767 { None } else {
+            let mut buf = vec![0u16; n as usize + 1];
+            (DragQueryFileW(drop, 0, buf.as_mut_ptr(), n + 1) == n)
+                .then(|| PathBuf::from(OsString::from_wide(&buf[..n as usize])))
+        }
+    } else { None };
+    DragFinish(drop);
+    result
+}
 unsafe extern "system" fn proc(h: H, m: u32, w: usize, l: isize) -> isize {
     match m {
         1 => {
+            DragAcceptFiles(h, 1);
             let f = font(17, 400);
             let title = font(26, 600);
             STATE.with_borrow_mut(|s|
@@ -402,6 +421,16 @@ unsafe extern "system" fn proc(h: H, m: u32, w: usize, l: isize) -> isize {
             child(h, COLORS, "EDIT", "24", 16, 169, 206, 32, 0x2080, f);
             child(h, HEIGHT, "EDIT", "270", 16, 246, 206, 32, 0x80, f);
             controls(h);
+            0
+        }
+        0x233 => { // WM_DROPFILES from Windows Explorer
+            let file = dropped_path(w as H);
+            if STATE.with_borrow(|s| s.as_ref().is_some_and(|s| s.rx.is_none())) {
+                match file {
+                    Some(path) if path.is_file() => load(h, path),
+                    _ => msg(h, "Перетащите один файл изображения, а не папку или несколько файлов."),
+                }
+            }
             0
         }
         0x111 => {
@@ -504,4 +533,22 @@ pub fn run(initial: Option<PathBuf>) -> Result<(), String> {
                 });
         Ok(())
     }
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name="kernel32")] extern "system" {fn GlobalAlloc(flags:u32,size:usize)->H; fn GlobalLock(h:H)->*mut u8; fn GlobalUnlock(h:H)->i32;}
+    #[link(name="user32")] extern "system" {fn SendMessageW(h:H,m:u32,w:usize,l:isize)->isize; fn DestroyWindow(h:H)->i32; fn GetWindowLongW(h:H,index:i32)->i32;}
+    #[test] fn shell_drop_opens_unicode_png_in_real_window() { unsafe {
+        let inst=GetModuleHandleW(ptr::null()); let name=wide("PbnDropTest");
+        let c=Class{style:0,proc,c:0,wc:0,inst,icon:0,cursor:0,brush:0,menu:ptr::null(),name:name.as_ptr()}; assert_ne!(RegisterClassW(&c),0);
+        let h=CreateWindowExW(0,name.as_ptr(),name.as_ptr(),0,0,0,800,600,0,0,inst,0); assert_ne!(h,0);
+        assert_ne!(GetWindowLongW(h,-20)&0x10,0,"window must accept Explorer drops");
+        let dir=std::env::temp_dir().join(format!("pbn-drop-{}",std::process::id()));std::fs::create_dir_all(&dir).unwrap();let file=dir.join("Маяк с пробелом.png");std::fs::write(&file,include_bytes!("../examples/harbor.png")).unwrap();
+        let names:Vec<u16>=file.as_os_str().encode_wide().chain([0,0]).collect();let hd=GlobalAlloc(0x42,20+2*names.len());let mem=GlobalLock(hd);assert!(!mem.is_null());*(mem as *mut u32)=20;*(mem.add(16) as *mut u32)=1;ptr::copy_nonoverlapping(names.as_ptr(),mem.add(20) as *mut u16,names.len());GlobalUnlock(hd);
+        SendMessageW(h,0x233,hd as usize,0);for _ in 0..200{tick(h);if STATE.with_borrow(|s|s.as_ref().unwrap().view.is_some()){break}std::thread::sleep(std::time::Duration::from_millis(20));}
+        assert!(STATE.with_borrow(|s|s.as_ref().unwrap().view.as_ref().is_some_and(|v|v.path==file)));DestroyWindow(h);std::fs::remove_dir_all(dir).unwrap();
+    }}
 }

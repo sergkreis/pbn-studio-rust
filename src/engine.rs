@@ -13,7 +13,7 @@ pub fn convert(w:usize,h:usize,rgb:&[[u8;3]],colors:usize,height_mm:f32)->Result
  let mut map:Vec<_>=rgb.iter().map(|&c|lut[bin(c)]).collect();let mut buf=map.clone();let radius=if n>500_000{3}else{1};for _ in 0..2{for y in 0..h{let mut cnt=[0i32;33];let ya=y.saturating_sub(radius);let yb=(y+radius+1).min(h);for yy in ya..yb{for x in 0..radius.min(w){cnt[map[yy*w+x] as usize]+=1}}for x in 0..w{for yy in ya..yb{if x+radius<w{cnt[map[yy*w+x+radius] as usize]+=1}if x>radius{cnt[map[yy*w+x-radius-1] as usize]-=1}}let mut best=map[y*w+x] as usize;for c in 0..centers.len(){if cnt[c]>cnt[best]{best=c}}buf[y*w+x]=best as u8}}std::mem::swap(&mut map,&mut buf)}drop(buf);
  // Order of largest all-same square ending at a cell, exact containment certificate for a monospace sign.
  let mut sq=vec![1u16;n];for y in 1..h{for x in 1..w{let p=y*w+x;let c=map[p];if [p-1,p-w,p-w-1].iter().all(|&q|map[q]==c){sq[p]=sq[p-1].min(sq[p-w]).min(sq[p-w-1]).saturating_add(1)}}}
- let unit=height_mm*72./25.4/h as f32;let mut labels=Vec::new();let mut stack=Vec::new();let mut seen=vec![false;n];for i in 0..n{if seen[i]{continue}let c=map[i];let mut best=i;seen[i]=true;stack.push(i);while let Some(p)=stack.pop(){if sq[p]>sq[best]{best=p}let(x,y)=(p%w,p/w);for yy in y.saturating_sub(1)..=(y+1).min(h-1){for xx in x.saturating_sub(1)..=(x+1).min(w-1){let q=yy*w+xx;if !seen[q]&&map[q]==c{seen[q]=true;stack.push(q)}}}}let side=sq[best] as f32;let pt=[9.,8.5,8.,7.5,7.].into_iter().find(|&pt|side*unit>=pt+1.);labels.push(Label{x:(best%w+1) as f32-side/2.,y:(best/w+1) as f32-side/2.,color:c,pt:pt.unwrap_or(7.),placed:pt.is_some()});}
+ let unit=height_mm*72./25.4/h as f32;let mut labels=Vec::new();let mut stack=Vec::new();let mut seen=vec![false;n];for i in 0..n{if seen[i]{continue}let c=map[i];let mut best=i;seen[i]=true;stack.push(i);while let Some(p)=stack.pop(){if sq[p]>sq[best]{best=p}let(x,y)=(p%w,p/w);for yy in y.saturating_sub(1)..=(y+1).min(h-1){for xx in x.saturating_sub(1)..=(x+1).min(w-1){let q=yy*w+xx;if !seen[q]&&map[q]==c{seen[q]=true;stack.push(q)}}}}let side=sq[best] as f32;let pt=[9.,8.5,8.,7.5,7.,6.5,6.,5.5,5.,4.5,4.,3.5].into_iter().find(|&pt|side*unit>=pt+1.);labels.push(Label{x:(best%w+1) as f32-side/2.,y:(best/w+1) as f32-side/2.,color:c,pt:pt.unwrap_or(3.5),placed:pt.is_some()});}
  Ok(Art{w,h,map,palette:centers.into_iter().map(|c|c.map(|v|v as u8)).collect(),labels})}
 #[cfg(test)] mod tests {
 use super::*;
@@ -23,4 +23,14 @@ use super::*;
  for i in 0..64 {assert_eq!(a.palette[a.map[i] as usize],if i%8<4 {[20,40,60]} else {[202,180,160]});}
  let avg=convert(2,1,&[[0,10,20],[80,50,40]],1,100.).unwrap(); assert_eq!(avg.palette,[[40,30,30]]);
 }
+}
+
+#[cfg(test)] mod print_sizes {
+ use super::*;
+ #[test] fn largest_readable_size_with_last_resort_fallback() {
+   for (room, expected) in [(12.,Some(9.)),(8.2,Some(7.)),(5.2,Some(4.)),(4.7,Some(3.5)),(4.2,None)] {
+     let a=convert(16,16,&[[0;3];256],1,room*25.4/72.).unwrap();
+     assert_eq!(a.labels.len(),1);let l=&a.labels[0];assert_eq!(l.placed.then_some(l.pt),expected);
+   }
+ }
 }
