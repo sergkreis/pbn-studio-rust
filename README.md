@@ -20,6 +20,6 @@ cargo build --release --locked --offline
 The output directory must **not** exist. CLI defaults: 24 colors, 270 mm height. Use the GUI for other settings. The example is original geometric artwork, not a benchmark for complex illustrations.
 
 ## How it works
-`engine.rs` quantizes RGB colors, filters noise, finds eight-connected regions and places symbols. `smooth.rs` rounds staircase contours with cubic Bézier segments shared by the preview and vector exporters. It does not merge regions to fit labels. `export.rs` writes PDF, SVG and the detail key; `gui.rs` hosts the Win32 interface.
+`engine.rs` quantizes RGB colors, filters noise, finds eight-connected regions and places symbols. `smooth.rs` rounds staircase contours with cubic Bézier segments shared by the preview and vector exporters. Regions are preserved by default. In Scheme view you can optionally merge tiny zones by physical area or enable short external callouts. Press Recalculate to apply either setting. `export.rs` writes PDF, SVG and the detail key; `gui.rs` hosts the Win32 interface.
 
 GPL-3.0-only; see [LICENSE](LICENSE). Using the application does not relicense your artwork.

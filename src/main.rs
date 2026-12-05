@@ -2,6 +2,7 @@
 // Release packaging: RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --release.
 // This links the MSVC runtime into the executable; image codecs and UI remain Windows inbox APIs.
 mod engine;
+mod leaders;
 mod smooth;
 mod export;
 mod gui;
@@ -16,11 +17,14 @@ pub(crate) fn convert_path(path: &Path, colors: usize, height: f32) -> Result<en
 
 // Refuse any existing target, including an existing empty directory.
 pub(crate) fn save_new(art: &engine::Art, path: &Path, height: f32) -> Result<(), String> {
+    save_new_using(path, || export::save(art,path,height))
+}
+fn save_new_using(path:&Path, write:impl FnOnce()->Result<(),String>)->Result<(),String>{
     if path.try_exists().map_err(|e| e.to_string())? {
         return Err("Выберите новое имя папки: указанное уже существует.".into());
     }
     std::fs::create_dir(path).map_err(|e| format!("Не удалось создать новую папку: {e}"))?;
-    if let Err(e) = export::save(art, path, height) {
+    if let Err(e) = write() {
         // Only remove an empty directory we just created, never somebody else's files.
         let _ = std::fs::remove_dir(path);
         return Err(e);
@@ -32,6 +36,13 @@ fn dispatch(args: &[std::ffi::OsString]) -> Result<(), String> {
     match args {
         [] => gui::run(None),
         [p] if !p.to_string_lossy().starts_with("--") => gui::run(Some(PathBuf::from(p))),
+        [flag,input,output,area_flag,area,leaders_flag,on] if flag=="--convert" && area_flag=="--merge-mm2" && leaders_flag=="--callouts" => {
+            let mm2=area.to_str().and_then(|s|s.parse::<f32>().ok()).filter(|v|(0.0..=4.0).contains(v)).ok_or("Порог: 0–4 мм²")?;
+            let enabled=match on.to_str(){Some("on")=>true,Some("off")=>false,_=>return Err("Выноски: on/off".into())};
+            let dir=Path::new(output);if dir.exists(){return Err("Папка результата уже существует.".into())}
+            let mut a=convert_path(Path::new(input),24,270.)?;engine::merge_tiny(&mut a,270.,mm2);
+            let lines=if enabled{leaders::layout(&a,270.)}else{Vec::new()};save_new_using(dir,||export::save_layout(&a,dir,270.,&lines))
+        }
         [flag, input, output] if flag == "--convert" => {
             let output = Path::new(output);
             if output.exists() {
