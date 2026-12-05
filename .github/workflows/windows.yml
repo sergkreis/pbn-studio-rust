@@ -1,0 +1,14 @@
+name: Windows
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --offline --locked
+      - run: cargo build --release --offline --locked
+      - run: |
+          $proc = Start-Process target/release/pbn-studio.exe -ArgumentList '--convert examples/harbor.png demo-output' -PassThru -Wait
+          if ($proc.ExitCode -ne 0 -or !(Test-Path demo-output/scheme.pdf)) { throw 'Export failed' }
